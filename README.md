@@ -20,6 +20,8 @@ Built with [Spectre.Console](https://spectreconsole.net/) on .NET 10.
   - Lets you fix conflicts in your editor, then stage & continue
   - Or skip the commit, or abort the entire session
 - **Summary** — applied / skipped count at the end
+- **Patch mode** (`-p`) — pick individual changes out of a branch instead of whole
+  commits, hunk by hunk, with `git checkout -p`
 - **Self-update** — checks GitHub Releases for a newer version and lets you update in place with `git cp --update`
 
 ---
@@ -123,6 +125,37 @@ Step 6  Each commit is cherry-picked in chronological order
 Step 7  A summary shows how many commits were applied or skipped
 ```
 
+### Patch mode (`-p`)
+
+Sometimes a file on the source branch mixes changes that are ready to promote with
+changes that aren't. Patch mode copies only the parts you pick — no commits involved.
+
+```bash
+git cp -p                      # pick the source branch interactively
+git cp -p develop              # take changes from develop into the current branch
+git cp -p develop -- src/ app.js   # only review those files/folders
+git cp -p develop --dry-run    # just list the files that differ
+```
+
+The target is always the branch you're on, so `develop` → `staging` means checking
+out `staging` first.
+
+```
+Step 1  Pick the source branch (or pass it as an argument)
+Step 2  A table shows every file that differs from the source branch
+Step 3  Select one or more files (Space toggles, Enter confirms)
+Step 4  For each file, git checkout -p walks you through its hunks
+        y = take it · n = skip it · s = split it · e = edit it · q = stop on this file
+Step 5  A summary lists the files that changed, plus git status --short
+```
+
+Accepted hunks land in **both the index and the working tree** — they are staged,
+never committed, so you can review with `git diff --staged` and commit yourself.
+
+Patch mode refuses to start when the working tree has uncommitted changes, so that
+what it stages is never mixed up with edits you already had. Untracked files are
+ignored.
+
 ### Conflict resolution options
 
 | Choice | What happens |
@@ -178,12 +211,16 @@ git-cp/
 ├── cp.csproj              # Project file (.NET 10, Spectre.Console 0.54)
 ├── Makefile               # build + install to ~/.local/bin (Linux)
 ├── Program.cs             # App entry point — UI flow and cherry-pick loop
+├── PatchFlow.cs           # Interactive patch mode (git cp -p)
+├── CliOptions.cs          # Command line parsing
+├── Ui.cs                  # Shared console output helpers
 ├── GitService.cs          # Thin wrapper around git CLI commands
 ├── UpdateService.cs       # GitHub release checks, caching, and self-update
 ├── install.sh             # One-liner installer for Linux/macOS
 ├── install.ps1            # One-liner installer for Windows
 └── Models/
     ├── CommitInfo.cs      # Record representing a single commit
+    ├── DiffFile.cs        # A file that differs between two branches
     ├── GitHubRelease.cs   # DTOs for the GitHub releases API
     └── UpdateCache.cs     # On-disk cache for the last update check
 ```
