@@ -12,6 +12,22 @@ AnsiConsole.MarkupLine("[grey]Interactive git cherry-pick helper[/]\n");
 if (args.Contains("--update") || args.Contains("-u"))
     return await RunUpdateFlowAsync();
 
+// ── Help ──────────────────────────────────────────────────────────────────────
+
+if (args.Contains("--help") || args.Contains("-h"))
+{
+    Ui.PrintHelp();
+    return 0;
+}
+
+// ── Options ───────────────────────────────────────────────────────────────────
+
+if (!CliParser.TryParse(args, out var options, out var parseError))
+{
+    Ui.PrintError(parseError!);
+    return 1;
+}
+
 UpdateService.CleanupStaleWindowsOldFile();
 var updateCheckTask = UpdateService.CheckForUpdateInBackgroundAsync(UpdateService.GetCurrentVersion());
 
@@ -24,6 +40,15 @@ if (!git.IsGitRepo())
 {
     AnsiConsole.MarkupLine("[red]Error:[/] Not inside a git repository.");
     return 1;
+}
+
+// ── Patch mode ────────────────────────────────────────────────────────────────
+
+if (options.PatchMode)
+{
+    var patchExitCode = PatchFlow.Run(git, options);
+    await PrintUpdateNoticeAsync(updateCheckTask);
+    return patchExitCode;
 }
 
 // ── Source branch ─────────────────────────────────────────────────────────────
@@ -404,15 +429,7 @@ if (applied > 0 && git.RemoteExists("origin"))
     }
 }
 
-await Task.WhenAny(updateCheckTask, Task.Delay(150));
-if (updateCheckTask.IsCompletedSuccessfully && updateCheckTask.Result is { } updateInfo)
-{
-    AnsiConsole.MarkupLine(
-        $"\n[grey]A new version of git-cp is available: v{Markup.Escape(updateInfo.LatestVersion)} "
-            + $"(current: v{Markup.Escape(UpdateService.GetCurrentVersion())}). "
-            + $"Run 'git cp --update' to install it.[/]"
-    );
-}
+await PrintUpdateNoticeAsync(updateCheckTask);
 
 AnsiConsole.MarkupLine("[green]Done![/]");
 
@@ -491,34 +508,19 @@ static async Task<int> RunUpdateFlowAsync()
     }
 }
 
-static void PrintError(string title, GitResult r)
-{
-    AnsiConsole.Write(
-        new Panel($"[red]{Markup.Escape(r.CombinedOutput.Trim())}[/]")
-            .Header($"[red] {Markup.Escape(title)} [/]")
-            .Border(BoxBorder.Rounded)
-            .BorderColor(Color.Red)
-    );
-}
+static void PrintError(string title, GitResult r) => Ui.PrintError(title, r);
 
-static void PrintColoredDiff(string diff)
-{
-    if (string.IsNullOrWhiteSpace(diff))
-    {
-        AnsiConsole.MarkupLine("[grey](empty diff)[/]");
-        return;
-    }
+static void PrintColoredDiff(string diff) => Ui.PrintColoredDiff(diff);
 
-    foreach (var line in diff.Split('\n'))
+static async Task PrintUpdateNoticeAsync(Task<UpdateCheckResult?> checkTask)
+{
+    await Task.WhenAny(checkTask, Task.Delay(150));
+    if (checkTask.IsCompletedSuccessfully && checkTask.Result is { } updateInfo)
     {
-        var escaped = Markup.Escape(line);
-        if (line.StartsWith('+'))
-            AnsiConsole.MarkupLine($"[green]{escaped}[/]");
-        else if (line.StartsWith('-'))
-            AnsiConsole.MarkupLine($"[red]{escaped}[/]");
-        else if (line.StartsWith('@'))
-            AnsiConsole.MarkupLine($"[cornflowerblue]{escaped}[/]");
-        else
-            AnsiConsole.WriteLine(line);
+        AnsiConsole.MarkupLine(
+            $"\n[grey]A new version of git-cp is available: v{Markup.Escape(updateInfo.LatestVersion)} "
+                + $"(current: v{Markup.Escape(UpdateService.GetCurrentVersion())}). "
+                + $"Run 'git cp --update' to install it.[/]"
+        );
     }
 }

@@ -118,6 +118,89 @@ public class GitService
             .ToArray();
     }
 
+    // ── Patch mode ───────────────────────────────────────────────────────────
+
+    /// <summary>True when the ref resolves to a commit (local branch, remote branch, tag or sha).</summary>
+    public bool RefExists(string rev)
+    {
+        var result = Run("rev-parse", "--verify", "--quiet", $"{rev}^{{commit}}");
+        return result.Success && !string.IsNullOrWhiteSpace(result.Output);
+    }
+
+    /// <summary>Porcelain status lines for tracked files with staged or unstaged changes. Untracked files are ignored.</summary>
+    public string[] UncommittedChanges()
+    {
+        var result = Run("status", "--porcelain", "--untracked-files=no");
+        if (!result.Success || string.IsNullOrWhiteSpace(result.Output))
+            return [];
+        return result
+            .Output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.TrimEnd('\r'))
+            .Where(l => l.Length > 0)
+            .ToArray();
+    }
+
+    /// <summary>Files that differ between HEAD and the source branch, optionally limited to paths.</summary>
+    public List<DiffFile> DiffFiles(string sourceBranch, IEnumerable<string>? paths = null)
+    {
+        // --no-renames keeps renames as an add + a delete, both of which
+        // `git checkout -p` can apply one at a time.
+        var args = new List<string>
+        {
+            "diff",
+            "--name-status",
+            "--no-renames",
+            "HEAD",
+            sourceBranch,
+        };
+
+        var pathList = paths?.ToArray() ?? [];
+        if (pathList.Length > 0)
+        {
+            args.Add("--");
+            args.AddRange(pathList);
+        }
+
+        var result = Run([.. args]);
+        if (!result.Success || string.IsNullOrWhiteSpace(result.Output))
+            return [];
+
+        var files = new List<DiffFile>();
+        foreach (var line in result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = line.TrimEnd('\r').Split('\t', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2)
+                continue;
+            // Status letters can carry a score (e.g. "M100"); only the letter matters.
+            files.Add(new DiffFile(parts[0][..1], parts[^1]));
+        }
+        return files;
+    }
+
+    /// <summary>
+    /// Runs <c>git checkout -p &lt;source&gt; -- &lt;file&gt;</c> attached to the terminal so the
+    /// user can accept or skip each hunk. Accepted hunks land in the index and the working tree.
+    /// </summary>
+    public GitResult CheckoutPatch(string sourceBranch, string file) =>
+        RunInteractive("checkout", "-p", sourceBranch, "--", file);
+
+    /// <summary><c>git status --short</c>, optionally limited to paths.</summary>
+    public string StatusShort(IEnumerable<string>? paths = null)
+    {
+        var args = new List<string> { "status", "--short" };
+        var pathList = paths?.ToArray() ?? [];
+        if (pathList.Length > 0)
+        {
+            args.Add("--");
+            args.AddRange(pathList);
+        }
+        var result = Run([.. args]);
+        return result.Success ? result.Output.TrimEnd() : "";
+    }
+
+    /// <summary>True when the path has staged or unstaged changes in the working tree.</summary>
+    public bool HasChanges(string path) => !string.IsNullOrWhiteSpace(StatusShort([path]));
+
     // ── Editor ───────────────────────────────────────────────────────────────
 
     public string ResolveEditor()
@@ -131,17 +214,7 @@ public class GitService
     {
         var editor = ResolveEditor();
 
-        if (!OperatingSystem.IsWindows())
-        {
-            // Spectre.Console leaves the terminal in raw/no-echo mode after
-            // interactive prompts. Reset it to a sane state so that terminal
-            // editors (nvim, vim, nano …) can initialise properly.
-            using var stty = Process.Start(new ProcessStartInfo("stty", "sane")
-            {
-                UseShellExecute = false,
-            });
-            stty?.WaitForExit();
-        }
+        ResetTerminal();
 
         var psi = new ProcessStartInfo(editor)
         {
@@ -174,6 +247,23 @@ public class GitService
         return result.Success;
     }
 
+    /// <summary>
+    /// Spectre.Console leaves the terminal in raw/no-echo mode after interactive
+    /// prompts. Reset it so child processes that own the terminal (editors,
+    /// <c>git checkout -p</c>) can initialise properly.
+    /// </summary>
+    private static void ResetTerminal()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        using var stty = Process.Start(new ProcessStartInfo("stty", "sane")
+        {
+            UseShellExecute = false,
+        });
+        stty?.WaitForExit();
+    }
+
     // ── Runner ───────────────────────────────────────────────────────────────
 
     public GitResult Run(params string[] args)
@@ -203,6 +293,30 @@ public class GitService
         var stderr = stderrTask.Result;
 
         return new GitResult(proc.ExitCode == 0, stdout, stderr, proc.ExitCode);
+    }
+
+    /// <summary>
+    /// Runs git with the terminal attached so interactive commands can prompt the user.
+    /// Nothing is captured, and GIT_EDITOR is left alone so that hunk editing works.
+    /// </summary>
+    public GitResult RunInteractive(params string[] args)
+    {
+        ResetTerminal();
+
+        var psi = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = RepoPath,
+            UseShellExecute = false,
+            // No stream redirection — git must own the terminal
+        };
+
+        foreach (var a in args)
+            psi.ArgumentList.Add(a);
+
+        using var proc = Process.Start(psi)!;
+        proc.WaitForExit();
+
+        return new GitResult(proc.ExitCode == 0, "", "", proc.ExitCode);
     }
 }
 
